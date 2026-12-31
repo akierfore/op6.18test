@@ -137,6 +137,20 @@ jobs:
         continue-on-error: true
         run: bash scripts/build_vendor.sh
 
+      - name: Show geas_cpu logs
+        if: always()
+        run: |
+          for f in \
+            out/vendor-log/op13-oplus_bsp_geas_cpu.log \
+            out/vendor-log/op15-oplus_bsp_geas_cpu.log \
+            out/vendor-log/op13-oplus_bsp_geas_cpu.log.second_chance_round_1 \
+            out/vendor-log/op15-oplus_bsp_geas_cpu.log.second_chance_round_1 \
+            out/vendor-log/op13-oplus_bsp_geas_cpu.log.op13_relink_round_1; do
+            [ -f "$f" ] && { echo "===== $f ====="; tail -n 80 "$f"; }
+          done
+          echo "===== all geas logs ====="
+          find out/vendor-log -maxdepth 1 -name '*geas*' -print 2>/dev/null
+      
       - name: Diagnose geas_cpu once
         if: always()
         run: |
