@@ -137,6 +137,23 @@ jobs:
         continue-on-error: true
         run: bash scripts/build_vendor.sh
 
+      - name: Show vendor failed list
+        if: always()
+        run: |
+          echo "===== out/vendor failed lists ====="
+          found=0
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            found=1
+            echo "----- $f -----"
+            cat "$f"
+            echo "----- end $f -----"
+          done < <(find out -maxdepth 4 -name 'failed.txt' 2>/dev/null | sort)
+          if [ "$found" = 0 ]; then
+            echo "no failed.txt found under out/"
+          fi
+          echo "===== end failed lists ====="
+      
       # msm_drm from the OnePlus 13's own display sources with OnePlus' display extension: it links
       # against OnePlus' modules, so after them; build_tp.sh's OnePlus 15 one stays if it fails
       - name: Display driver (the OnePlus 13's, with OnePlus' extension)
@@ -215,9 +232,10 @@ jobs:
             cp -f /tmp/uvctl_ext/bin/*.ko "$STAGE_ADDON/uvctl/bin/" 2>/dev/null || true
           fi
           mkdir -p out
-          rm -f out/6.18-Kernel-Addon-OpenSource-KSU.zip
-          (cd "$STAGE_ADDON" && zip -qr "$PWD/out/6.18-Kernel-Addon-OpenSource-KSU.zip" .)
-          TUNING_ZIP="$PWD/out/6.18-Kernel-Addon-OpenSource-KSU.zip" bash scripts/build_ak3.sh || true
+          OUT_ZIP="$PWD/out/6.18-Kernel-Addon-OpenSource-KSU.zip"
+          rm -f "$OUT_ZIP"
+          (cd "$STAGE_ADDON" && zip -qr "$OUT_ZIP" .)
+          TUNING_ZIP="$OUT_ZIP" bash scripts/build_ak3.sh || true
 
       - name: Collect
         if: always()
