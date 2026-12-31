@@ -1230,6 +1230,50 @@ PY
     echo "AUDITSYSCALL: made optional (default y)"
 fi
 
+# --- 修复 SUSFS mm/memory.c 的 susfs_def.h include reject ---
+# 6.18.70 + memcomp 在 #include <linux/sched/sysctl.h> 之后多了 #include <linux/memcomp.h>，
+# 补丁期望的紧邻空行上下文失配。在 memcomp.h 之后插入 SUSFS include 块即可。
+if ! grep -q '#include <linux/susfs_def.h>' "$C/mm/memory.c"; then
+    python3 -I - "$C/mm/memory.c" <<'PY'
+import sys
+
+p = sys.argv[1]
+t = open(p).read()
+if 'susfs_def.h' in t:
+    print("SUSFS: mm/memory.c already has susfs_def.h")
+    sys.exit(0)
+
+block = (
+    "#ifdef CONFIG_KSU_SUSFS_SUS_MAP\n"
+    "#include <linux/susfs_def.h>\n"
+    "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MAP\n"
+)
+
+# 优先插在 memcomp.h 之后（6.18.70 的实际位置）
+anchor = "#include <linux/memcomp.h>\n"
+if anchor in t:
+    t = t.replace(anchor, anchor + block, 1)
+    print("SUSFS: inserted susfs_def.h after memcomp.h")
+else:
+    # fallback: sysctl.h 之后
+    anchor2 = "#include <linux/sched/sysctl.h>\n"
+    if anchor2 in t:
+        t = t.replace(anchor2, anchor2 + block, 1)
+        print("SUSFS: inserted susfs_def.h after sched/sysctl.h")
+    else:
+        anchor3 = "#include <linux/vmalloc.h>\n"
+        t = t.replace(anchor3, anchor3 + block, 1)
+        print("SUSFS: inserted susfs_def.h after vmalloc.h")
+
+open(p, "w").write(t)
+PY
+    grep -q '#include <linux/susfs_def.h>' "$C/mm/memory.c" \
+        || { echo "::error::SUSFS mm/memory.c include fix failed"; exit 1; }
+fi
+
+# 清理已解决的 mm/memory.c.rej
+rm -f "$C/mm/memory.c.rej"
+
 # --- BBG: 执行 setup.sh，输出 security/Kconfig LSM 块前后对比 ---
 BBG_SRC="$ROOT/src/Baseband-guard"
 if [ -f "$BBG_SRC/setup.sh" ]; then
