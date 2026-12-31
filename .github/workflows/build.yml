@@ -100,6 +100,29 @@ jobs:
       - name: Sources
         run: bash scripts/fetch.sh
 
+      # ---- 新增：快速定位 geas_update_* 符号提供者 ----
+      - name: Locate geas_update symbols (fast)
+        if: always()
+        run: |
+          echo "===== geas_update symbols in OP13 / OP15 source ====="
+          grep -rn 'geas_update_ofb_base_info_ptr\|geas_update_load_info_ptr' \
+            src/mods8750 src/mods8850 \
+            --include='*.c' --include='*.h' 2>/dev/null | head -60 || true
+
+          echo "===== EXPORT_SYMBOL near geas_update (OP13) ====="
+          grep -rn 'EXPORT_SYMBOL.*geas_update' \
+            src/mods8750 --include='*.c' 2>/dev/null || true
+
+          echo "===== EXPORT_SYMBOL near geas_update (OP15) ====="
+          grep -rn 'EXPORT_SYMBOL.*geas_update' \
+            src/mods8850 --include='*.c' 2>/dev/null || true
+
+          echo "===== geas_cpu module references ====="
+          grep -rn 'geas_update_ofb_base_info_ptr\|geas_update_load_info_ptr' \
+            src/mods8750/vendor/oplus/kernel/cpu src/mods8850/vendor/oplus/kernel/cpu \
+            --include='*.c' --include='*.h' 2>/dev/null | head -40 || true
+          echo "===== end geas_update symbols ====="
+      
       - name: Restore ccache
         uses: actions/cache/restore@v4
         with:
