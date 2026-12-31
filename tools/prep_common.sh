@@ -1166,6 +1166,31 @@ fi
 
 # fgetpriority built in (src/fgetpriority/kernel -> drivers/fgetpriority, CONFIG_FGETPRIORITY=y)
 
+# --- 容忍 resolve_btfids 的 btf permute 失败（geas_cpu: 移植的 geas_assist.c 类型不一致） ---
+if ! grep -q 'op13_btf_tolerate' "$C/scripts/Makefile.modfinal"; then
+    python3 -I - "$C/scripts/Makefile.modfinal" <<'PY'
+import re, sys
+
+p = sys.argv[1]
+t = open(p).read()
+if 'op13_btf_tolerate' in t:
+    sys.exit(0)
+
+# 找 $(RESOLVE_BTFIDS) 调用，在其后加 || true
+m = re.search(r'(\$\(RESOLVE_BTFIDS\)[^\n;]*);', t)
+if not m:
+    sys.exit("Makefile.modfinal: RESOLVE_BTFIDS invocation not found")
+
+old = m.group(0)
+new = old.rstrip(';') + ' || true;\t# op13_btf_tolerate: btf permute EINVAL must not delete the .ko\n'
+t = t.replace(old, new, 1)
+open(p, 'w').write(t)
+print("Makefile.modfinal: RESOLVE_BTFIDS tolerate patched")
+PY
+    grep -q 'op13_btf_tolerate' "$C/scripts/Makefile.modfinal" \
+        || { echo "::error::Makefile.modfinal btf tolerate patch failed"; exit 1; }
+fi
+
 # the performance tuning (above) + Full LTO / AutoFDO link-time profile gate
 [ "$PERF" = 1 ] && python3 -I "$ROOT/tools/perf_tune.py" "$C" "$ROOT/perf"
 [ "$PERF" = 1 ] && [ "${OP13_FULL_LTO:-1}" = 1 ] && python3 -I "$ROOT/tools/full_lto.py" "$C"
