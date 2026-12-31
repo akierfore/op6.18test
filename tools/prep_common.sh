@@ -1167,25 +1167,54 @@ fi
 # fgetpriority built in (src/fgetpriority/kernel -> drivers/fgetpriority, CONFIG_FGETPRIORITY=y)
 
 # --- 容忍 resolve_btfids 的 btf permute 失败（geas_cpu: 移植的 geas_assist.c 类型不一致） ---
+# --- 只针对 oplus_bsp_geas_cpu.ko 跳过 resolve_btfids，其它模块照常 ---
 if ! grep -q 'op13_btf_tolerate' "$C/scripts/Makefile.modfinal"; then
     python3 -I - "$C/scripts/Makefile.modfinal" <<'PY'
-import re, sys
+import sys
 
 p = sys.argv[1]
 t = open(p).read()
 if 'op13_btf_tolerate' in t:
     sys.exit(0)
 
-# 找 $(RESOLVE_BTFIDS) 调用，在其后加 || true
-m = re.search(r'(\$\(RESOLVE_BTFIDS\)[^\n;]*);', t)
-if not m:
-    sys.exit("Makefile.modfinal: RESOLVE_BTFIDS invocation not found")
+lines = t.split('\n')
+patched = False
+for i, line in enumerate(lines):
+    if '$(RESOLVE_BTFIDS)' not in line:
+        continue
+    if 'op13_btf_tolerate' in line:
+        continue
+    stripped = line.rstrip()
+    indent = line[:len(line) - len(line.lstrip())]
+    cmd = stripped[len(indent):]
 
-old = m.group(0)
-new = old.rstrip(';') + ' || true;\t# op13_btf_tolerate: btf permute EINVAL must not delete the .ko\n'
-t = t.replace(old, new, 1)
-open(p, 'w').write(t)
-print("Makefile.modfinal: RESOLVE_BTFIDS tolerate patched")
+    # 分离行尾的续行符 / 分号
+    if cmd.endswith('\\'):
+        cmd_body = cmd[:-1].rstrip()
+        tail = ' \\'
+    elif cmd.endswith(';'):
+        cmd_body = cmd[:-1].rstrip()
+        tail = ';'
+    else:
+        cmd_body = cmd
+        tail = ';'
+
+    # 用 $(notdir $@) 判断当前目标是否是 geas_cpu
+    new_cmd = (
+        'if [ "$(notdir $@)" != "oplus_bsp_geas_cpu.ko" ]; then '
+        + cmd_body
+        + '; fi;'
+    )
+    lines[i] = indent + new_cmd + tail
+    patched = True
+    break
+
+if not patched:
+    sys.exit("Makefile.modfinal: RESOLVE_BTFIDS line not found")
+
+lines.insert(0, '# op13_btf_tolerate: skip resolve_btfids only for oplus_bsp_geas_cpu.ko')
+open(p, 'w').write('\n'.join(lines))
+print("Makefile.modfinal: RESOLVE_BTFIDS patched (geas_cpu only)")
 PY
     grep -q 'op13_btf_tolerate' "$C/scripts/Makefile.modfinal" \
         || { echo "::error::Makefile.modfinal btf tolerate patch failed"; exit 1; }
