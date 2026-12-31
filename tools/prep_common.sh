@@ -1163,32 +1163,8 @@ fi
 # NoMount built in (src/nomount, scripts/fetch.sh pins it) as fs/nomount, wired the way its
 # kernel/setup.sh does (a link, its Makefile line, its Kconfig in the file systems menu); CONFIG_NOMOUNT
 # in tools/config_gki.sh. The link keeps NoMount's own git tree, which its Makefile reads its version from
-NM_SRC=$ROOT/src/nomount/kernel/src
-[ -f "$NM_SRC/Kconfig" ] || { echo "NoMount: $NM_SRC missing (scripts/fetch.sh)"; exit 1; }
-ln -sfn ../../nomount/kernel/src "$C/fs/nomount"
-[ -f "$C/fs/nomount/Kconfig" ] || { echo "NoMount: fs/nomount link broken"; exit 1; }
-grep -q 'nomount/' "$C/fs/Makefile" || printf '\nobj-$(CONFIG_NOMOUNT) += nomount/\n' >> "$C/fs/Makefile"
-if ! grep -q 'source "fs/nomount/Kconfig"' "$C/fs/Kconfig"; then
-	# before the last endmenu (the file systems menu)
-	n=$(grep -n '^endmenu' "$C/fs/Kconfig" | tail -1 | cut -d: -f1)
-	sed -i "${n}i source \"fs/nomount/Kconfig\"" "$C/fs/Kconfig"
-fi
-[ "$(grep -c 'source "fs/nomount/Kconfig"' "$C/fs/Kconfig")" = 1 ] || { echo "NoMount: Kconfig edit failed"; exit 1; }
-echo "NoMount: $(git -C "$ROOT/src/nomount" describe --tags) as fs/nomount"
 
 # fgetpriority built in (src/fgetpriority/kernel -> drivers/fgetpriority, CONFIG_FGETPRIORITY=y)
-FGP_SRC=$ROOT/src/fgetpriority/kernel
-if [ -f "$FGP_SRC/Kconfig" ]; then
-	ln -sfn ../../fgetpriority/kernel "$C/drivers/fgetpriority"
-	[ -f "$C/drivers/fgetpriority/Kconfig" ] || { echo "fgetpriority: drivers/fgetpriority link broken"; exit 1; }
-	grep -q 'fgetpriority/' "$C/drivers/Makefile" || printf '\nobj-$(CONFIG_FGETPRIORITY) += fgetpriority/\n' >> "$C/drivers/Makefile"
-	if ! grep -q 'source "drivers/fgetpriority/Kconfig"' "$C/drivers/Kconfig"; then
-		n=$(grep -n '^endmenu' "$C/drivers/Kconfig" | tail -1 | cut -d: -f1)
-		sed -i "${n}i source \"drivers/fgetpriority/Kconfig\"" "$C/drivers/Kconfig"
-	fi
-	[ "$(grep -c 'source "drivers/fgetpriority/Kconfig"' "$C/drivers/Kconfig")" = 1 ] || { echo "fgetpriority: Kconfig edit failed"; exit 1; }
-	echo "fgetpriority: $(git -C "$ROOT/src/fgetpriority" rev-parse --short HEAD) as drivers/fgetpriority"
-fi
 
 # the performance tuning (above) + Full LTO / AutoFDO link-time profile gate
 [ "$PERF" = 1 ] && python3 -I "$ROOT/tools/perf_tune.py" "$C" "$ROOT/perf"
@@ -1206,6 +1182,79 @@ for pdir in "$ROOT/patches/hmbird-ii" "$ROOT/patches/memcomp" "$ROOT/patches/per
 	done
 done
 [ -f "$ROOT/scripts/walunt_perf.py" ] && python3 -I "$ROOT/scripts/walunt_perf.py" "$C"
+
+# --- SUSFS 6.18 (WildKernels Apply SUSFS Patches 的 6.18 路径) ---
+SUSFS_ROOT="$ROOT/src/susfs4ksu"
+SUSFS_FIX_DIR="$ROOT/src/wildkernels-susfs/.github/actions/susfs-patches"
+SUSFS_BASE_PATCH="$SUSFS_ROOT/kernel_patches/50_add_susfs_in_gki-android16-6.12.patch"
+
+[ -f "$SUSFS_BASE_PATCH" ] || { echo "SUSFS: missing $SUSFS_BASE_PATCH"; exit 1; }
+[ -d "$SUSFS_FIX_DIR" ] || { echo "SUSFS: missing $SUSFS_FIX_DIR"; exit 1; }
+
+# 1. Copy SUSFS base files
+#    对应 Apply SUSFS Patches 的 "Copy SUSFS base files"
+echo "SUSFS: copying base files..."
+cp -v "$SUSFS_ROOT/kernel_patches/fs/"* "$C/fs/"
+cp -v "$SUSFS_ROOT/kernel_patches/include/linux/"* "$C/include/linux/"
+cp -v "$SUSFS_ROOT/kernel_patches/50_add_susfs_in_gki-"*.patch "$C/" 2>/dev/null || true
+
+# 6.18 不执行 "Adapt fs/susfs.c before patching"
+# 6.18 不执行 "Apply pre-patch tree fixes" 中的旧版本分支
+# 6.18 不执行 "Restore patch include context"
+
+# 2. Apply Kernel SUSFS Patches：6.18 使用 6.12 基础补丁
+echo "SUSFS: applying 50_add_susfs_in_gki-android16-6.12.patch"
+patch -p1 -d "$C" < "$SUSFS_BASE_PATCH" \
+    || echo "WARNING: 6.18 base patch exited $? - continuing, rejects are handled below"
+
+# 3. 6.18 条件：如果 task_mmu.c 有 __VM_NO_COMPAT，应用 page compat 修复
+if grep -q '__VM_NO_COMPAT' "$C/fs/proc/task_mmu.c" 2>/dev/null; then
+    echo "SUSFS: applying 6.18_fix_page_compat.patch"
+    patch -p1 -d "$C" < "$SUSFS_FIX_DIR/6.18_fix_page_compat.patch" \
+        || echo "SUSFS: WARNING 6.18_fix_page_compat.patch failed"
+fi
+
+# 4. 遍历所有 .rej，应用对应的 6.18_fix_rej_<basename>.patch
+while IFS= read -r rej; do
+    [ -n "$rej" ] || continue
+    base=$(basename "$rej" .rej)
+    fix="$SUSFS_FIX_DIR/6.18_fix_rej_${base}.patch"
+    if [ -f "$fix" ]; then
+        echo "SUSFS: applying $(basename "$fix") for $rej"
+        if patch -p1 -d "$C" < "$fix"; then
+            rm -f "$rej"
+        else
+            echo "SUSFS: WARNING $fix failed for $rej"
+        fi
+    else
+        echo "SUSFS: no fix patch for $rej"
+    fi
+done < <(find "$C" -name '*.rej' | sort)
+
+# 5. 6.18 API deltas：struct mount 相关条件
+if grep -q 'INIT_LIST_HEAD(&mnt->mnt_umounting);' "$C/fs/namespace.c"; then
+    echo "SUSFS: applying 6.18_fix_api_deltas.patch"
+    patch -p1 -d "$C" < "$SUSFS_FIX_DIR/6.18_fix_api_deltas.patch" \
+        || echo "SUSFS: WARNING 6.18_fix_api_deltas.patch failed"
+fi
+
+# 6. 6.18 LOOKUP_* 编号冲突修复：无条件应用
+echo "SUSFS: applying 6.18_fix_nd_flags.patch"
+patch -p1 -d "$C" < "$SUSFS_FIX_DIR/6.18_fix_nd_flags.patch" \
+    || echo "SUSFS: WARNING 6.18_fix_nd_flags.patch failed"
+
+# 6.18 不执行 "The 5.10/5.15/6.1 SUSFS patches widen show_fdinfo()" 的 fanotify arity 修复
+
+# 7. VMA_PAD_START fallback（所有版本在 patch 后执行）
+if grep -q 'VMA_PAD_START(' "$C/fs/proc/task_mmu.c" && \
+   ! grep -qE '#include <linux/pgsize_migration(_inline)?\.h>|define VMA_PAD_START' "$C/fs/proc/task_mmu.c"; then
+    sed -i '1a #ifndef VMA_PAD_START\n#define VMA_PAD_START(vma) ((vma)->vm_end)\n#endif' "$C/fs/proc/task_mmu.c"
+    echo "SUSFS: added VMA_PAD_START fallback definition to fs/proc/task_mmu.c"
+fi
+
+# 8. 列出残留 .rej（6.18 路径不会自动失败，便于日志排查）
+echo "SUSFS: remaining .rej files:"
+find "$C" -name '*.rej' -print 2>/dev/null || true
 
 # built-in initramfs (our module layer) unpacked after the bootloader's ramdisks, so it wins
 python3 -I - "$REF" "$C" <<'PY'

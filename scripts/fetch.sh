@@ -93,44 +93,30 @@ ksu_pid=$!
 # in (tools/prep_common.sh: fs/nomount), at a pinned commit: master's latest when pinned (v2.3.1 and
 # one fix, 2026-11-21), the version its released module pairs with. Its whole history (blobless): its
 # Makefile reports `git rev-list --count HEAD` as the version.
-NOMOUNT_URL=https://github.com/maxsteeel/nomount.git
-NOMOUNT_REV=76dd549067e6b17eab588fd16cb88984cbe1f517
-fetch_nomount() {
-	local path=src/nomount
-	if [ "$(git -C "$path" rev-parse -q --verify HEAD 2> /dev/null)" = "$NOMOUNT_REV" ]; then
-		echo "$path: present ($(git -C "$path" rev-parse --short HEAD))"
-		return
-	fi
-	if [ ! -d "$path/.git" ]; then
-		git clone -q --filter=blob:none --no-checkout "$NOMOUNT_URL" "$path"
-	else
-		git -C "$path" fetch -q --tags --filter=blob:none origin
-	fi
-	git -C "$path" -c advice.detachedHead=false checkout -q "$NOMOUNT_REV"
-	echo "$path: $(git -C "$path" rev-parse --short HEAD) ($(git -C "$path" describe --tags))"
-}
-fetch_nomount &
-nomount_pid=$!
 
 # fgetpriority (aerath-stuff/fgetpriority): filter getpriority/setpriority/ioprio syscalls, built in
-FGP_URL=https://github.com/aerath-stuff/fgetpriority.git
-FGP_REV=a019fcae30c771fedf4f0f2d8b1abcb253c8b8bd
-fetch_fgetpriority() {
-	local path=src/fgetpriority
-	if [ "$(git -C "$path" rev-parse -q --verify HEAD 2> /dev/null)" = "$FGP_REV" ]; then
-		echo "$path: present ($(git -C "$path" rev-parse --short HEAD))"
-		return
-	fi
-	if [ ! -d "$path/.git" ]; then
-		git clone -q --filter=blob:none --no-checkout "$FGP_URL" "$path"
-	else
-		git -C "$path" fetch -q --filter=blob:none origin
-	fi
-	git -C "$path" -c advice.detachedHead=false checkout -q "$FGP_REV"
-	echo "$path: $(git -C "$path" rev-parse --short HEAD)"
-}
-fetch_fgetpriority &
-fgp_pid=$!
+
+# --- WildKernels SUSFS 6.18 (完整移植) ---
+# 1. SUSFS 基础补丁：simonpunk/susfs4ksu 的 gki-android16-6.12 分支
+SUSFS_BASE_REPO="https://gitlab.com/simonpunk/susfs4ksu.git"
+SUSFS_BASE_BRANCH="gki-android16-6.12"
+if [ ! -d "src/susfs4ksu/.git" ]; then
+    git clone --depth=1 -b "$SUSFS_BASE_BRANCH" "$SUSFS_BASE_REPO" src/susfs4ksu &
+    susfs_pid=$!
+else
+    echo "src/susfs4ksu: present ($(git -C src/susfs4ksu rev-parse --short HEAD))"
+    susfs_pid=
+fi
+
+# 2. WildKernels 的 6.18 修复补丁集 (susfs-patches action 的内容)
+WILDKERNELS_URL="https://github.com/WildKernels/GKI_KernelSU_SUSFS.git"
+if [ ! -d "src/wildkernels-susfs/.git" ]; then
+    git clone --depth=1 "$WILDKERNELS_URL" src/wildkernels-susfs &
+    wildkernels_pid=$!
+else
+    echo "src/wildkernels-susfs: present ($(git -C src/wildkernels-susfs rev-parse --short HEAD))"
+    wildkernels_pid=
+fi
 
 pids=()
 for item in "${INPUTS[@]}"; do
@@ -138,7 +124,7 @@ for item in "${INPUTS[@]}"; do
 	fetch "$path" "$url" "$rev" "$mirror" &
 	pids+=($!)
 done
-for p in "${pids[@]}" "$msm_pid" "$ksu_pid" "$nomount_pid" "$fgp_pid"; do wait "$p"; done
+for p in "${pids[@]}" "$msm_pid" "$ksu_pid" ${susfs_pid:+"$susfs_pid"} ${wildkernels_pid:+"$wildkernels_pid"}; do wait "$p"; done
 
 # the reference's 6.18 SoC integration (6.12 -> 6.18 fixes, plus kalama, which sun does not use)
 SOC=src/soc
