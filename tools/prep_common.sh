@@ -1196,10 +1196,16 @@ echo "SUSFS: copying source files from $SUSFS_ROOT"
 cp -v "$SUSFS_ROOT/kernel_patches/fs/"* "$C/fs/"
 cp -v "$SUSFS_ROOT/kernel_patches/include/linux/"* "$C/include/linux/"
 
+# --- SUSFS 6.18 (LingLuo17 单文件补丁) ---
 echo "SUSFS: applying $SUSFS_PATCH"
 if ! patch -p1 -d "$C" < "$SUSFS_PATCH"; then
     echo "::warning::SUSFS patch had rejects. Remaining .rej files:"
-    find "$C" -name '*.rej' -print
+    # 遍历所有 .rej 文件，输出文件名和完整内容
+    while IFS= read -r rej; do
+        echo "===== REJ: $rej ====="
+        cat "$rej"
+        echo "===== END REJ ====="
+    done < <(find "$C" -name '*.rej' | sort)
 fi
 
 # --- BBG (Baseband Guard) 集成 ---
@@ -1214,6 +1220,27 @@ if [ -f "$BBG_SRC/setup.sh" ]; then
     echo "BBG: setup.sh finished."
 else
     echo "BBG: setup.sh not found, skipping."
+fi
+
+# --- 使 AUDITSYSCALL 可被 perf/gki.conf 禁用 (上游补丁) ---
+if ! grep -q 'bool "Enable system-call auditing support"' "$C/init/Kconfig"; then
+    python3 -I - "$C" <<'PY'
+import sys
+p = sys.argv[1] + "/init/Kconfig"
+t = open(p).read()
+old = """config AUDITSYSCALL
+	def_bool y
+	depends on AUDIT && HAVE_ARCH_AUDITSYSCALL
+	select FSNOTIFY"""
+new = """config AUDITSYSCALL
+	bool "Enable system-call auditing support"
+	depends on AUDIT && HAVE_ARCH_AUDITSYSCALL
+	default y
+	select FSNOTIFY"""
+assert t.count(old) == 1, "init/Kconfig AUDITSYSCALL anchor not found"
+open(p, "w").write(t.replace(old, new, 1))
+PY
+    echo "AUDITSYSCALL: made optional (default y)"
 fi
 
 # built-in initramfs (our module layer) unpacked after the bootloader's ramdisks, so it wins
