@@ -1183,65 +1183,72 @@ for pdir in "$ROOT/patches/hmbird-ii" "$ROOT/patches/memcomp" "$ROOT/patches/per
 done
 [ -f "$ROOT/scripts/walunt_perf.py" ] && python3 -I "$ROOT/scripts/walunt_perf.py" "$C"
 
-# --- SUSFS 6.18 (LingLuo17 单文件补丁) ---
-SUSFS_ROOT="$ROOT/src/susfs4ksu-618"   # 与 fetch.sh 中的目录名严格对应
+# ================= SUSFS 6.18 + BBG 上下文输出 =================
+# 输出每个 .rej 的内容及其目标文件对应行号附近上下文
+show_rej_context() {
+    local rej="$1" target="${rej%.rej}" ln start end
+    echo "===== REJ: $rej ====="
+    cat "$rej"
+    [ -f "$target" ] || { echo "target not found: $target"; echo "===== END ====="; return; }
+    for ln in $(grep -oP '^@@ -\K[0-9]+' "$rej" | sort -nu); do
+        start=$(( ln > 25 ? ln - 25 : 1 )); end=$(( ln + 45 ))
+        echo "----- $target :$start-$end -----"
+        nl -ba "$target" | sed -n "${start},${end}p"
+    done
+    echo "===== END REJ: $rej ====="
+}
+
+# --- SUSFS: 应用 6.18 补丁，失败时输出 reject 上下文 ---
+SUSFS_ROOT="$ROOT/src/susfs4ksu-618"
 SUSFS_PATCH="$SUSFS_ROOT/kernel_patches/50_add_susfs_in_gki-android17-6.18.patch"
-
-if [ ! -f "$SUSFS_PATCH" ]; then
-    echo "::error::SUSFS patch not found at $SUSFS_PATCH"
-    exit 1
-fi
-
-echo "SUSFS: copying source files from $SUSFS_ROOT"
 cp -v "$SUSFS_ROOT/kernel_patches/fs/"* "$C/fs/"
 cp -v "$SUSFS_ROOT/kernel_patches/include/linux/"* "$C/include/linux/"
 
-# --- SUSFS 6.18 (LingLuo17 单文件补丁) ---
-echo "SUSFS: applying $SUSFS_PATCH"
 if ! patch -p1 -d "$C" < "$SUSFS_PATCH"; then
-    echo "::warning::SUSFS patch had rejects. Remaining .rej files:"
-    # 遍历所有 .rej 文件，输出文件名和完整内容
-    while IFS= read -r rej; do
-        echo "===== REJ: $rej ====="
-        cat "$rej"
-        echo "===== END REJ ====="
-    done < <(find "$C" -name '*.rej' | sort)
+    echo "::warning::SUSFS patch had rejects"
+    while IFS= read -r rej; do [ -n "$rej" ] && show_rej_context "$rej"; done \
+        < <(find "$C" -name '*.rej' | sort)
 fi
 
-# --- BBG (Baseband Guard) 集成 ---
-BBG_SRC="$ROOT/src/Baseband-guard"
-if [ -f "$BBG_SRC/setup.sh" ]; then
-    echo "BBG: running setup.sh..."
-    # setup.sh 需要在内核源码树 ($C) 的上下文中运行
-    (cd "$C" && bash "$BBG_SRC/setup.sh") || {
-        echo "::error::BBG setup.sh failed"
-        exit 1
-    }
-    echo "BBG: setup.sh finished."
-else
-    echo "BBG: setup.sh not found, skipping."
-fi
-
-# --- 使 AUDITSYSCALL 可被 perf/gki.conf 禁用 (上游补丁) ---
+# --- AUDITSYSCALL 可选化 ---
 if ! grep -q 'bool "Enable system-call auditing support"' "$C/init/Kconfig"; then
-    python3 -I - "$C" <<'PY'
+    python3 -I - "$C/init/Kconfig" <<'PY'
 import sys
-p = sys.argv[1] + "/init/Kconfig"
-t = open(p).read()
-old = """config AUDITSYSCALL
+p = sys.argv[1]; t = open(p).read()
+old = '''config AUDITSYSCALL
 	def_bool y
 	depends on AUDIT && HAVE_ARCH_AUDITSYSCALL
-	select FSNOTIFY"""
-new = """config AUDITSYSCALL
+	select FSNOTIFY'''
+new = '''config AUDITSYSCALL
 	bool "Enable system-call auditing support"
 	depends on AUDIT && HAVE_ARCH_AUDITSYSCALL
 	default y
-	select FSNOTIFY"""
-assert t.count(old) == 1, "init/Kconfig AUDITSYSCALL anchor not found"
+	select FSNOTIFY'''
+assert t.count(old) == 1, "AUDITSYSCALL anchor not found"
 open(p, "w").write(t.replace(old, new, 1))
 PY
     echo "AUDITSYSCALL: made optional (default y)"
 fi
+
+# --- BBG: 执行 setup.sh，输出 security/Kconfig LSM 块前后对比 ---
+BBG_SRC="$ROOT/src/Baseband-guard"
+if [ -f "$BBG_SRC/setup.sh" ]; then
+    echo "BBG: running setup.sh..."
+    (cd "$C" && bash "$BBG_SRC/setup.sh") || { echo "::error::BBG setup.sh failed"; exit 1; }
+
+    echo "----- security/Kconfig config LSM block (before) -----"
+    awk '/^config LSM$/,/^help$/' "$C/security/Kconfig"
+
+    sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' "$C/security/Kconfig"
+
+    echo "----- security/Kconfig config LSM block (after) -----"
+    awk '/^config LSM$/,/^help$/' "$C/security/Kconfig"
+
+    grep -q 'selinux,baseband_guard' "$C/security/Kconfig" \
+        || { echo "::error::BBG LSM default edit failed"; exit 1; }
+    echo "BBG: baseband_guard added to LSM default in security/Kconfig"
+fi
+# ==============================================================
 
 # built-in initramfs (our module layer) unpacked after the bootloader's ramdisks, so it wins
 python3 -I - "$REF" "$C" <<'PY'

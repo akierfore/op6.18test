@@ -90,18 +90,6 @@ if [ -f "$ROOT/patches/memcomp/gki.conf" ] && [ -f "$C/mm/memcomp.c" ]; then
 	[ -n "$MC_SW" ] && $C/scripts/config --file "$O/.config" $MC_SW
 fi
 $M olddefconfig >> "$O/../gki-config.log" 2>&1
-# --- BBG (Baseband Guard) 集成 ---
-BBG_SRC="$ROOT/src/Baseband-guard"
-if [ -f "$BBG_SRC/setup.sh" ]; then
-    echo "BBG: running setup.sh..."
-    (cd "$C" && bash "$BBG_SRC/setup.sh") || { echo "::error::BBG setup.sh failed"; exit 1; }
-    echo "BBG: setup.sh finished."
-
-    # 将 baseband_guard 加入 security/Kconfig 的 LSM 默认值
-    sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' "$C/security/Kconfig"
-    grep -q 'selinux,baseband_guard' "$C/security/Kconfig" || { echo "::error::BBG LSM default edit failed"; exit 1; }
-    echo "BBG: baseband_guard added to LSM default in security/Kconfig"
-fi
 CHECK="MEMCG_V1 RUST ASHMEM ANDROID_BINDER_IPC ANDROID_BINDERFS GENDWARFKSYMS DEBUG_INFO_DWARF5 DEBUG_INFO_BTF MODULE_ALLOW_BTF_MISMATCH MODULE_SIG_SHA256 CMDLINE_EXTEND JOYSTICK_XPAD_FF HID_PID TMPFS_XATTR TMPFS_POSIX_ACL $NF_SW"
 [ "$PERF" = 1 ] && CHECK=$(echo " $CHECK " | sed -e 's/ MODULE_ALLOW_BTF_MISMATCH / /')
 [ "$PERF" = 1 ] && grep -qx -- '-d GENDWARFKSYMS' "$ROOT/perf/gki.conf" && \
