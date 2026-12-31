@@ -1168,56 +1168,18 @@ fi
 
 # --- 容忍 resolve_btfids 的 btf permute 失败（geas_cpu: 移植的 geas_assist.c 类型不一致） ---
 # --- 只针对 oplus_bsp_geas_cpu.ko 跳过 resolve_btfids，其它模块照常 ---
+# --- 只针对 oplus_bsp_geas_cpu.ko 跳过 BTF 生成（不依赖具体行格式） ---
 if ! grep -q 'op13_btf_tolerate' "$C/scripts/Makefile.modfinal"; then
-    python3 -I - "$C/scripts/Makefile.modfinal" <<'PY'
-import sys
+    cat >> "$C/scripts/Makefile.modfinal" <<'EOF'
 
-p = sys.argv[1]
-t = open(p).read()
-if 'op13_btf_tolerate' in t:
-    sys.exit(0)
-
-lines = t.split('\n')
-patched = False
-for i, line in enumerate(lines):
-    if '$(RESOLVE_BTFIDS)' not in line:
-        continue
-    if 'op13_btf_tolerate' in line:
-        continue
-    stripped = line.rstrip()
-    indent = line[:len(line) - len(line.lstrip())]
-    cmd = stripped[len(indent):]
-
-    # 分离行尾的续行符 / 分号
-    if cmd.endswith('\\'):
-        cmd_body = cmd[:-1].rstrip()
-        tail = ' \\'
-    elif cmd.endswith(';'):
-        cmd_body = cmd[:-1].rstrip()
-        tail = ';'
-    else:
-        cmd_body = cmd
-        tail = ';'
-
-    # 用 $(notdir $@) 判断当前目标是否是 geas_cpu
-    new_cmd = (
-        'if [ "$(notdir $@)" != "oplus_bsp_geas_cpu.ko" ]; then '
-        + cmd_body
-        + '; fi;'
-    )
-    lines[i] = indent + new_cmd + tail
-    patched = True
-    break
-
-if not patched:
-    sys.exit("Makefile.modfinal: RESOLVE_BTFIDS line not found")
-
-lines.insert(0, '# op13_btf_tolerate: skip resolve_btfids only for oplus_bsp_geas_cpu.ko')
-open(p, 'w').write('\n'.join(lines))
-print("Makefile.modfinal: RESOLVE_BTFIDS patched (geas_cpu only)")
-PY
-    grep -q 'op13_btf_tolerate' "$C/scripts/Makefile.modfinal" \
-        || { echo "::error::Makefile.modfinal btf tolerate patch failed"; exit 1; }
+# op13_btf_tolerate: skip BTF generation only for oplus_bsp_geas_cpu.ko
+_op13_orig_cmd_btf_ko := $(value cmd_btf_ko)
+override cmd_btf_ko = $(if $(filter oplus_bsp_geas_cpu.ko,$(notdir $@)), true, $(_op13_orig_cmd_btf_ko))
+EOF
+	echo "===== Makefile.modfinal btf_ko ====="
+	grep -n 'cmd_btf_ko\|btf_ko\|RESOLVE_BTFIDS' "$C/scripts/Makefile.modfinal" | head -20
+	grep -q 'op13_btf_tolerate' "$C/scripts/Makefile.modfinal" \
+        || { echo "::error::Makefile.modfinal btf tolerate append failed"; exit 1; }
 fi
 
 # the performance tuning (above) + Full LTO / AutoFDO link-time profile gate
