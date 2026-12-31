@@ -1183,78 +1183,38 @@ for pdir in "$ROOT/patches/hmbird-ii" "$ROOT/patches/memcomp" "$ROOT/patches/per
 done
 [ -f "$ROOT/scripts/walunt_perf.py" ] && python3 -I "$ROOT/scripts/walunt_perf.py" "$C"
 
-# --- SUSFS 6.18 (WildKernels Apply SUSFS Patches 的 6.18 路径) ---
-SUSFS_ROOT="$ROOT/src/susfs4ksu"
-SUSFS_FIX_DIR="$ROOT/src/wildkernels-susfs/.github/actions/susfs-patches"
-SUSFS_BASE_PATCH="$SUSFS_ROOT/kernel_patches/50_add_susfs_in_gki-android16-6.12.patch"
+# --- SUSFS 6.18 (LingLuo17 单文件补丁) ---
+SUSFS_ROOT="$ROOT/src/susfs4ksu-618"   # 与 fetch.sh 中的目录名严格对应
+SUSFS_PATCH="$SUSFS_ROOT/kernel_patches/50_add_susfs_in_gki-android17-6.18.patch"
 
-[ -f "$SUSFS_BASE_PATCH" ] || { echo "SUSFS: missing $SUSFS_BASE_PATCH"; exit 1; }
-[ -d "$SUSFS_FIX_DIR" ] || { echo "SUSFS: missing $SUSFS_FIX_DIR"; exit 1; }
+if [ ! -f "$SUSFS_PATCH" ]; then
+    echo "::error::SUSFS patch not found at $SUSFS_PATCH"
+    exit 1
+fi
 
-# 1. Copy SUSFS base files
-#    对应 Apply SUSFS Patches 的 "Copy SUSFS base files"
-echo "SUSFS: copying base files..."
+echo "SUSFS: copying source files from $SUSFS_ROOT"
 cp -v "$SUSFS_ROOT/kernel_patches/fs/"* "$C/fs/"
 cp -v "$SUSFS_ROOT/kernel_patches/include/linux/"* "$C/include/linux/"
-cp -v "$SUSFS_ROOT/kernel_patches/50_add_susfs_in_gki-"*.patch "$C/" 2>/dev/null || true
 
-# 6.18 不执行 "Adapt fs/susfs.c before patching"
-# 6.18 不执行 "Apply pre-patch tree fixes" 中的旧版本分支
-# 6.18 不执行 "Restore patch include context"
-
-# 2. Apply Kernel SUSFS Patches：6.18 使用 6.12 基础补丁
-echo "SUSFS: applying 50_add_susfs_in_gki-android16-6.12.patch"
-patch -p1 -d "$C" < "$SUSFS_BASE_PATCH" \
-    || echo "WARNING: 6.18 base patch exited $? - continuing, rejects are handled below"
-
-# 3. 6.18 条件：如果 task_mmu.c 有 __VM_NO_COMPAT，应用 page compat 修复
-if grep -q '__VM_NO_COMPAT' "$C/fs/proc/task_mmu.c" 2>/dev/null; then
-    echo "SUSFS: applying 6.18_fix_page_compat.patch"
-    patch -p1 -d "$C" < "$SUSFS_FIX_DIR/6.18_fix_page_compat.patch" \
-        || echo "SUSFS: WARNING 6.18_fix_page_compat.patch failed"
+echo "SUSFS: applying $SUSFS_PATCH"
+if ! patch -p1 -d "$C" < "$SUSFS_PATCH"; then
+    echo "::warning::SUSFS patch had rejects. Remaining .rej files:"
+    find "$C" -name '*.rej' -print
 fi
 
-# 4. 遍历所有 .rej，应用对应的 6.18_fix_rej_<basename>.patch
-while IFS= read -r rej; do
-    [ -n "$rej" ] || continue
-    base=$(basename "$rej" .rej)
-    fix="$SUSFS_FIX_DIR/6.18_fix_rej_${base}.patch"
-    if [ -f "$fix" ]; then
-        echo "SUSFS: applying $(basename "$fix") for $rej"
-        if patch -p1 -d "$C" < "$fix"; then
-            rm -f "$rej"
-        else
-            echo "SUSFS: WARNING $fix failed for $rej"
-        fi
-    else
-        echo "SUSFS: no fix patch for $rej"
-    fi
-done < <(find "$C" -name '*.rej' | sort)
-
-# 5. 6.18 API deltas：struct mount 相关条件
-if grep -q 'INIT_LIST_HEAD(&mnt->mnt_umounting);' "$C/fs/namespace.c"; then
-    echo "SUSFS: applying 6.18_fix_api_deltas.patch"
-    patch -p1 -d "$C" < "$SUSFS_FIX_DIR/6.18_fix_api_deltas.patch" \
-        || echo "SUSFS: WARNING 6.18_fix_api_deltas.patch failed"
+# --- BBG (Baseband Guard) 集成 ---
+BBG_SRC="$ROOT/src/Baseband-guard"
+if [ -f "$BBG_SRC/setup.sh" ]; then
+    echo "BBG: running setup.sh..."
+    # setup.sh 需要在内核源码树 ($C) 的上下文中运行
+    (cd "$C" && bash "$BBG_SRC/setup.sh") || {
+        echo "::error::BBG setup.sh failed"
+        exit 1
+    }
+    echo "BBG: setup.sh finished."
+else
+    echo "BBG: setup.sh not found, skipping."
 fi
-
-# 6. 6.18 LOOKUP_* 编号冲突修复：无条件应用
-echo "SUSFS: applying 6.18_fix_nd_flags.patch"
-patch -p1 -d "$C" < "$SUSFS_FIX_DIR/6.18_fix_nd_flags.patch" \
-    || echo "SUSFS: WARNING 6.18_fix_nd_flags.patch failed"
-
-# 6.18 不执行 "The 5.10/5.15/6.1 SUSFS patches widen show_fdinfo()" 的 fanotify arity 修复
-
-# 7. VMA_PAD_START fallback（所有版本在 patch 后执行）
-if grep -q 'VMA_PAD_START(' "$C/fs/proc/task_mmu.c" && \
-   ! grep -qE '#include <linux/pgsize_migration(_inline)?\.h>|define VMA_PAD_START' "$C/fs/proc/task_mmu.c"; then
-    sed -i '1a #ifndef VMA_PAD_START\n#define VMA_PAD_START(vma) ((vma)->vm_end)\n#endif' "$C/fs/proc/task_mmu.c"
-    echo "SUSFS: added VMA_PAD_START fallback definition to fs/proc/task_mmu.c"
-fi
-
-# 8. 列出残留 .rej（6.18 路径不会自动失败，便于日志排查）
-echo "SUSFS: remaining .rej files:"
-find "$C" -name '*.rej' -print 2>/dev/null || true
 
 # built-in initramfs (our module layer) unpacked after the bootloader's ramdisks, so it wins
 python3 -I - "$REF" "$C" <<'PY'

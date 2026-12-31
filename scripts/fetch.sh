@@ -96,26 +96,27 @@ ksu_pid=$!
 
 # fgetpriority (aerath-stuff/fgetpriority): filter getpriority/setpriority/ioprio syscalls, built in
 
-# --- WildKernels SUSFS 6.18 (完整移植) ---
-# 1. SUSFS 基础补丁：simonpunk/susfs4ksu 的 gki-android16-6.12 分支
-SUSFS_BASE_REPO="https://gitlab.com/simonpunk/susfs4ksu.git"
-SUSFS_BASE_BRANCH="gki-android16-6.12"
-if [ ! -d "src/susfs4ksu/.git" ]; then
-    git clone --depth=1 -b "$SUSFS_BASE_BRANCH" "$SUSFS_BASE_REPO" src/susfs4ksu &
+# --- SUSFS 6.18 (LingLuo17 专用适配) ---
+SUSFS_URL="https://github.com/LingLuo17/susfs4ksu.git"
+SUSFS_BRANCH="gki-android17-6.18"
+
+# 使用明确的本地目录名 src/susfs4ksu-618，避免与旧方案冲突
+if [ ! -d "src/susfs4ksu-618/.git" ]; then
+    git clone --depth=1 -b "$SUSFS_BRANCH" "$SUSFS_URL" src/susfs4ksu-618 &
     susfs_pid=$!
 else
-    echo "src/susfs4ksu: present ($(git -C src/susfs4ksu rev-parse --short HEAD))"
+    echo "src/susfs4ksu-618: present"
     susfs_pid=
 fi
 
-# 2. WildKernels 的 6.18 修复补丁集 (susfs-patches action 的内容)
-WILDKERNELS_URL="https://github.com/WildKernels/GKI_KernelSU_SUSFS.git"
-if [ ! -d "src/wildkernels-susfs/.git" ]; then
-    git clone --depth=1 "$WILDKERNELS_URL" src/wildkernels-susfs &
-    wildkernels_pid=$!
+# --- BBG (Baseband Guard) ---
+BBG_URL="https://github.com/vc-teahouse/Baseband-guard.git"
+if [ ! -d "src/Baseband-guard/.git" ]; then
+    git clone --depth=1 "$BBG_URL" src/Baseband-guard &
+    bbg_pid=$!
 else
-    echo "src/wildkernels-susfs: present ($(git -C src/wildkernels-susfs rev-parse --short HEAD))"
-    wildkernels_pid=
+    echo "src/Baseband-guard: present"
+    bbg_pid=
 fi
 
 pids=()
@@ -124,7 +125,7 @@ for item in "${INPUTS[@]}"; do
 	fetch "$path" "$url" "$rev" "$mirror" &
 	pids+=($!)
 done
-for p in "${pids[@]}" "$msm_pid" "$ksu_pid" ${susfs_pid:+"$susfs_pid"} ${wildkernels_pid:+"$wildkernels_pid"}; do wait "$p"; done
+for p in "${pids[@]}" "$msm_pid" "$ksu_pid" ${susfs_pid:+"$susfs_pid"} ${bbg_pid:+"$bbg_pid"}; do wait "$p"; done
 
 # the reference's 6.18 SoC integration (6.12 -> 6.18 fixes, plus kalama, which sun does not use)
 SOC=src/soc

@@ -74,6 +74,7 @@ $C/scripts/config --file "$O/.config" $args -d STATIC_USERMODEHELPER \
 	-e KSU_SUSFS_OPEN_REDIRECT \
 	-e KSU_SUSFS_SUS_MAP \
 	-d KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+	-e BBG \
 	$(printf -- '-e %s ' $NF_SW) \
 	-e CMDLINE_EXTEND --set-str CMDLINE "$OP13_BUILTIN_CMDLINE" \
 	--set-str LOCALVERSION "$KNAME" -d LOCALVERSION_AUTO
