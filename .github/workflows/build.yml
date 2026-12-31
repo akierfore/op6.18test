@@ -99,29 +99,6 @@ jobs:
 
       - name: Sources
         run: bash scripts/fetch.sh
-
-      # ---- 新增：快速定位 geas_update_* 符号提供者 ----
-      - name: Locate geas_update symbols (fast)
-        if: always()
-        run: |
-          echo "===== geas_update symbols in OP13 / OP15 source ====="
-          grep -rn 'geas_update_ofb_base_info_ptr\|geas_update_load_info_ptr' \
-            src/mods8750 src/mods8850 \
-            --include='*.c' --include='*.h' 2>/dev/null | head -60 || true
-
-          echo "===== EXPORT_SYMBOL near geas_update (OP13) ====="
-          grep -rn 'EXPORT_SYMBOL.*geas_update' \
-            src/mods8750 --include='*.c' 2>/dev/null || true
-
-          echo "===== EXPORT_SYMBOL near geas_update (OP15) ====="
-          grep -rn 'EXPORT_SYMBOL.*geas_update' \
-            src/mods8850 --include='*.c' 2>/dev/null || true
-
-          echo "===== geas_cpu module references ====="
-          grep -rn 'geas_update_ofb_base_info_ptr\|geas_update_load_info_ptr' \
-            src/mods8750/vendor/oplus/kernel/cpu src/mods8850/vendor/oplus/kernel/cpu \
-            --include='*.c' --include='*.h' 2>/dev/null | head -40 || true
-          echo "===== end geas_update symbols ====="
       
       - name: Restore ccache
         uses: actions/cache/restore@v4
@@ -160,6 +137,41 @@ jobs:
         continue-on-error: true
         run: bash scripts/build_vendor.sh
 
+      - name: Diagnose geas_cpu once
+        if: always()
+        run: |
+          echo "===== 1. OP13 geas_cpu compile errors ====="
+          grep -nE 'error:|fatal error:|undefined|No such file' \
+            out/vendor-log/op13-oplus_bsp_geas_cpu.log 2>/dev/null | head -40 || true
+
+          echo "===== 2. OP13 geas_cpu.c references to geas_update_* ====="
+          grep -n 'geas_update_ofb_base_info_ptr\|geas_update_load_info_ptr' \
+            out/vendor/op13/tree/vendor/oplus/kernel/cpu/geas/cpu/geas_cpu.c 2>/dev/null || echo "no reference in OP13 geas_cpu.c"
+
+          echo "===== 3. OP13 game_opt exports ====="
+          grep -n 'geas_update_ofb_base_info_ptr\|geas_update_load_info_ptr\|EXPORT_SYMBOL' \
+            out/vendor/op13/tree/vendor/oplus/kernel/cpu/game_opt/geas_assist.c 2>/dev/null || echo "no geas_assist.c in OP13 game_opt"
+
+          echo "===== 4. OP13 geas_cpu build definition ====="
+          find out/vendor/op13/tree/vendor/oplus/kernel/cpu/geas -maxdepth 3 \
+            \( -name 'BUILD.bazel' -o -name 'Makefile' -o -name 'Kbuild' \) -print -exec sed -n '1,80p' {} \; 2>/dev/null || true
+
+          echo "===== 5. OP15 geas_cpu / game_opt symbols in built symvers ====="
+          grep -rE 'geas_update_(ofb_base_info|load_info)_ptr' \
+            out/vendor out/vendormods out/soc out/tp out/gki \
+            --include='Module.symvers' 2>/dev/null || true
+
+          echo "===== 6. retry.txt decisions for geas_cpu ====="
+          grep -n 'geas_cpu' out/vendor-log/retry.txt 2>/dev/null | head -20 || true
+
+          echo "===== 7. OP13 vs OP15 geas_cpu.c diff summary ====="
+          diff -u \
+            out/vendor/op13/tree/vendor/oplus/kernel/cpu/geas/cpu/geas_cpu.c \
+            out/vendor/op15/tree/vendor/oplus/kernel/cpu/geas/cpu/geas_cpu.c 2>/dev/null \
+            | grep -E '^[-+].*(geas_update|#include|extern)' | head -30 || true
+
+          echo "===== end geas_cpu diagnosis ====="
+      
       - name: Show vendor failed list
         if: always()
         run: |
