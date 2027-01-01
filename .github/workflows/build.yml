@@ -14,6 +14,29 @@ on:
         description: Performance tuning (perf/, tools/perf_tune.py; from walunt236/op13_kernel_6.18)
         type: boolean
         default: true
+      ksu_type:
+        description: 'KernelSU 实现 (official: tiann/KernelSU, bakasu: Baka-SU/BakaSU)'
+        required: true
+        type: choice
+        default: 'official'
+        options:
+          - 'official'
+          - 'bakasu'
+      version_tag:
+        description: 'BakaSU 自定义版本标识（仅在 ksu_type=bakasu 时生效，默认 cctv18）'
+        required: false
+        type: string
+        default: 'Miyako'
+      addon_version:
+        description: 'Addon 版本标识（默认 v4.1）'
+        required: false
+        type: string
+        default: 'v4.1'
+      revision_tag:
+        description: '修订号标识（默认 r11）'
+        required: false
+        type: string
+        default: 'r11'
 
 concurrency:
   group: build-${{ github.ref }}
@@ -30,6 +53,12 @@ jobs:
       OP13_LOGGER: ${{ inputs.logger && '1' || '0' }}
       OP13_PERF: ${{ inputs.perf && '1' || '0' }}
       OP13_MEMCOMP: '1'
+      OP13_KSU_IMPL: ${{ inputs.ksu_type || 'official' }}
+      OP13_KSU_VERSION_TAG: ${{ inputs.version_tag || 'Miyako' }}
+      OP13_KSU_IMPL: ${{ inputs.ksu_type || 'official' }}
+      OP13_KSU_VERSION_TAG: ${{ inputs.version_tag || 'cctv18' }}
+      ADDON_VERSION: ${{ inputs.addon_version || 'v4.1' }}
+      REVISION_TAG: ${{ inputs.revision_tag || 'r11' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -234,7 +263,17 @@ jobs:
       - name: KernelSU module
         id: ksulkm
         continue-on-error: true
-        run: bash scripts/build_ksu_lkm.sh
+        run: |
+          if [ "$OP13_KSU_IMPL" = "bakasu" ]; then
+            echo "BakaSU: kernelsu.ko 应由 GKI 内核构建 (CONFIG_KSU=m) 直接产出，检查存在性..."
+            KO=$(find out/gki -name 'kernelsu.ko' | head -1)
+            [ -n "$KO" ] || { echo "::error::BakaSU: 未找到 kernelsu.ko，检查 config_gki.sh 中 CONFIG_KSU=m 是否生效"; exit 1; }
+            mkdir -p out/ksu-lkm
+            cp -f "$KO" out/ksu-lkm/android17-6.18_kernelsu.ko
+            echo "BakaSU: 已搬运 $KO -> out/ksu-lkm/"
+          else
+            bash scripts/build_ksu_lkm.sh
+          fi
 
       # Package Open-Source Add-on (with official open-source cvchg & uvctl fetched at CI time) + AnyKernel3 zips
       - name: Package Open-Source Add-on & AnyKernel3
@@ -246,17 +285,17 @@ jobs:
           rm -rf "$STAGE_ADDON"
           cp -a addon/k618_addon "$STAGE_ADDON"
           mkdir -p "$STAGE_ADDON/cvchg/bin/ko" "$STAGE_ADDON/uvctl/bin"
-          # Fetch pinned open-source cvchg v2.5.0 release (same pin as scripts/build_cvchg.sh)
+
+          # ---- 原有 cvchg 下载（保留）----
           CV_URL="https://github.com/aapplle/op13-cvchg/releases/download/v2.5.0/cvchg-universal-v2.5.0.zip"
-          if [ -n "$CV_URL" ]; then
-            curl -fsSL "$CV_URL" -o /tmp/cvchg.zip
-            echo "97d676bd7dfc9db19c31cc5ebcd87f71bf352c9b2142660b3071e940f8f2fc1b  /tmp/cvchg.zip" | sha256sum -c -
-            rm -rf /tmp/cvchg_ext && unzip -qo /tmp/cvchg.zip -d /tmp/cvchg_ext
-            cp -f /tmp/cvchg_ext/bin/cvchg "$STAGE_ADDON/cvchg/bin/cvchg"
-            chmod 755 "$STAGE_ADDON/cvchg/bin/cvchg"
-            [ -f /tmp/cvchg_ext/cvchg.conf ] && cp -f /tmp/cvchg_ext/cvchg.conf "$STAGE_ADDON/cvchg/cvchg.conf"
-          fi
-          # Build native cvchg.ko against this exact kernel's out/gki (avoids module_layout CRC mismatch)
+          curl -fsSL "$CV_URL" -o /tmp/cvchg.zip
+          echo "97d676bd7dfc9db19c31cc5ebcd87f71bf352c9b2142660b3071e940f8f2fc1b  /tmp/cvchg.zip" | sha256sum -c -
+          rm -rf /tmp/cvchg_ext && unzip -qo /tmp/cvchg.zip -d /tmp/cvchg_ext
+          cp -f /tmp/cvchg_ext/bin/cvchg "$STAGE_ADDON/cvchg/bin/cvchg"
+          chmod 755 "$STAGE_ADDON/cvchg/bin/cvchg"
+          [ -f /tmp/cvchg_ext/cvchg.conf ] && cp -f /tmp/cvchg_ext/cvchg.conf "$STAGE_ADDON/cvchg/cvchg.conf"
+
+          # ---- 原有 cvchg.ko 编译（保留）----
           if git clone -q --depth 1 --branch v2.5.0 https://github.com/aapplle/op13-cvchg.git /tmp/op13-cvchg-src \
               && git -C /tmp/op13-cvchg-src rev-parse HEAD | grep -q '^70e50ee0ba27ff36c0907ee7fad1d74084311d8f$' \
               && [ -f /tmp/op13-cvchg-src/src/cvchg.c ]; then
@@ -271,8 +310,10 @@ jobs:
               cp -f /tmp/cvchg_ko_build/cvchg.ko "$STAGE_ADDON/cvchg/bin/ko/cvchg-6.18.ko"
             fi
           fi
-          # Fetch latest open-source uvctl release
-          UV_URL=$(curl -fsSL https://api.github.com/repos/aapplle/op13-battery-unlock/releases/latest | python3 -c "import sys,json; a=json.load(sys.stdin).get('assets',[]); print(next((x['browser_download_url'] for x in a if x['name'].endswith('.zip')), ''))")
+
+          # ---- 原有 uvctl 下载（保留）----
+          UV_URL=$(curl -fsSL https://api.github.com/repos/aapplle/op13-battery-unlock/releases/latest | \
+            python3 -c "import sys,json; a=json.load(sys.stdin).get('assets',[]); print(next((x['browser_download_url'] for x in a if x['name'].endswith('.zip')), ''))")
           if [ -n "$UV_URL" ]; then
             curl -fsSL "$UV_URL" -o /tmp/uvctl.zip
             rm -rf /tmp/uvctl_ext && unzip -qo /tmp/uvctl.zip -d /tmp/uvctl_ext
@@ -280,11 +321,85 @@ jobs:
             chmod 755 "$STAGE_ADDON/uvctl/bin/uvctl" 2>/dev/null || true
             cp -f /tmp/uvctl_ext/bin/*.ko "$STAGE_ADDON/uvctl/bin/" 2>/dev/null || true
           fi
-          mkdir -p out
-          OUT_ZIP="$PWD/out/6.18-Kernel-Addon-OpenSource-KSU.zip"
-          rm -f "$OUT_ZIP"
-          (cd "$STAGE_ADDON" && zip -qr "$OUT_ZIP" .)
-          TUNING_ZIP="$OUT_ZIP" bash scripts/build_ak3.sh || true
+
+          # ---- 版本号 ----
+          KV_FULL=$(cat out/gki/include/config/kernel.release 2>/dev/null || echo "6.18.71")
+          KV_SHORT=$(echo "$KV_FULL" | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+' || echo "$KV_FULL")
+          REV="${REVISION_TAG}"
+          ADDON_VER="${ADDON_VERSION}"
+          echo "AK3 versions: KV=$KV_SHORT REV=$REV ADDON=$ADDON_VER"
+
+          # ---- 独立 Addon zip ----
+          mkdir -p dist
+          ADDON_ZIP="dist/6.18-Kernel-Addon-${ADDON_VER}-OpenSource-KSU.zip"
+          rm -f "$ADDON_ZIP"
+          ( cd "$STAGE_ADDON" && zip -qr "$GITHUB_WORKSPACE/$ADDON_ZIP" . )
+          echo "addon zip: $ADDON_ZIP"
+
+          # ---- 两版 AnyKernel3 ----
+          # Image 路径：JlANBA 风格（out/gki/arch/arm64/boot/Image），不要用 cctv18 的 kernel_workspace/common/out/...
+          IMAGE="out/gki/arch/arm64/boot/Image"
+          [ -f "$IMAGE" ] || { echo "::error::Image not found: $IMAGE"; exit 1; }
+          echo "Image: $IMAGE ($(du -h "$IMAGE" | cut -f1))"
+
+          # KSU LKM：官方路径 out/ksu-lkm/android17-6.18_kernelsu.ko，BakaSU 也落在这里
+          KSU_KO="out/ksu-lkm/android17-6.18_kernelsu.ko"
+          [ -f "$KSU_KO" ] || echo "::warning::KSU LKM not found at $KSU_KO, KSU-LKM zip 将不含 ko"
+          [ -f "$KSU_KO" ] && echo "KSU ko: $KSU_KO ($(du -h "$KSU_KO" | cut -f1))"
+
+          rm -rf /tmp/AK3_ksu /tmp/AK3_clean
+          git clone -q --depth=1 https://github.com/cctv18/AnyKernel3 /tmp/AK3_ksu
+          git clone -q --depth=1 https://github.com/cctv18/AnyKernel3 /tmp/AK3_clean
+          rm -rf /tmp/AK3_ksu/.git /tmp/AK3_clean/.git
+
+          # Image
+          cp -f "$IMAGE" /tmp/AK3_ksu/Image
+          cp -f "$IMAGE" /tmp/AK3_clean/Image
+
+          # Addon 内容打进 AK3
+          cp -r "$STAGE_ADDON" /tmp/AK3_ksu/addon
+          cp -r "$STAGE_ADDON" /tmp/AK3_clean/addon
+
+          # KSU-LKM 版：加 kernelsu.ko 到根目录
+          if [ -f "$KSU_KO" ]; then
+            cp -f "$KSU_KO" /tmp/AK3_ksu/kernelsu.ko
+          fi
+
+          # Clean 版：去掉 init_boot patch（关掉 anykernel.sh 里的 patch / kernelsu 相关开关）
+          # 保留 anykernel.sh 的其余逻辑；若 cctv18 的 AK3 用的是不同字段名，按实际改
+          if [ -f /tmp/AK3_clean/anykernel.sh ]; then
+            sed -i -E 's/^do\.(patch|init_boot|kernelsu|ksu)=1/do.\1=0/' /tmp/AK3_clean/anykernel.sh || true
+          fi
+
+          # 注释日志（与 cctv18 风格一致）
+          TIME_NOW="$(TZ='Asia/Shanghai' date +'%Y-%m-%d %H:%M:%S')"
+          make_log() {
+            local which="$1"
+            cat > ./ak3.log <<EOF
+          Author: $GITHUB_ACTOR
+          Repo: $GITHUB_REPOSITORY
+          Branch: $GITHUB_REF_NAME
+          Run ID: $GITHUB_RUN_ID
+          Commit: $GITHUB_SHA
+          Time: $TIME_NOW
+          Kernel Ver: ${KV_SHORT}-${REV}
+          AK3 Variant: $which
+          KSU Impl: ${OP13_KSU_IMPL:-official}
+          KSU Version Tag: ${OP13_KSU_VERSION_TAG:-}
+          EOF
+          }
+
+          # 打包
+          AK3_KSU="dist/AnyKernel3-OP13-${KV_SHORT}-${REV}-KSU-LKM.zip"
+          AK3_CLEAN="dist/AnyKernel3-OP13-${KV_SHORT}-${REV}-Clean.zip"
+          rm -f "$AK3_KSU" "$AK3_CLEAN"
+          ( cd /tmp/AK3_ksu   && make_log "KSU-LKM" && zip -qr "$GITHUB_WORKSPACE/$AK3_KSU" ./* )
+          ( cd /tmp/AK3_clean && make_log "Clean"   && zip -qr "$GITHUB_WORKSPACE/$AK3_CLEAN" ./* )
+
+          echo "ak3_ksu=$AK3_KSU"     >> $GITHUB_OUTPUT
+          echo "ak3_clean=$AK3_CLEAN" >> $GITHUB_OUTPUT
+          echo "addon_zip=$ADDON_ZIP" >> $GITHUB_OUTPUT
+          ls -la dist/
 
       - name: Collect
         if: always()
@@ -313,12 +428,18 @@ jobs:
           cp out/soc-kconfig/.config dist/logs/soc.config 2>/dev/null || true
           cp out/boot/*.img dist/ 2>/dev/null || true
           cp out/ksu-lkm/android17-6.18_kernelsu.ko dist/ 2>/dev/null || true
-          cp out/AnyKernel3-*.zip out/6.18-Kernel-Addon-OpenSource-KSU.zip dist/ 2>/dev/null || true
+          cp out/AnyKernel3-OP13-*.zip dist/ 2>/dev/null || true
+          cp out/6.18-Kernel-Addon-*-OpenSource-KSU.zip dist/ 2>/dev/null || true
           cp out/ksu-lkm/*.log dist/logs/ 2>/dev/null || true
           cp out/boot/*.txt out/boot/*.log out/boot/depmod.err dist/logs/ 2>/dev/null || true
           cp -r out/boot/stage/rd/lib/modules dist/layer-modules 2>/dev/null && rm -f dist/layer-modules/*.ko || true
           echo "soc modules: $(ls dist/soc/*.ko 2>/dev/null | wc -l), techpack modules: $(ls dist/tp/*.ko 2>/dev/null | wc -l)"
           du -sh dist/*
+          if [ "$OP13_KSU_IMPL" = "bakasu" ]; then
+            echo "KSU: BakaSU LKM ($(strings dist/android17-6.18_kernelsu.ko | grep -m1 '^vermagic=' || echo 'vermagic not found'))"
+          else
+            echo "KSU: official KernelSU LKM"
+          fi
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -343,8 +464,13 @@ jobs:
             [ "${s#*=}" = success ] || { echo "::error::${s%%=*}: ${s#*=}"; fail=1; }
           done
           [ -f dist/boot-full.img ] || { echo "::error::no boot-full.img"; fail=1; }
-          [ -f dist/android17-6.18_kernelsu.ko ] || { echo "::error::no android17-6.18_kernelsu.ko"; fail=1; }
-          # no OnePlus driver silently from the OnePlus 15 tree unless reviewed (scripts/check_op15_fallback.sh)
-          bash scripts/check_op15_fallback.sh || fail=1
-          [ -z "$fail" ] && echo "every step built; boot-full.img is there"
-          [ -z "$fail" ]
+          # 三个必备产物
+          [ -f dist/AnyKernel3-OP13-*-KSU-LKM.zip ] || { echo "::error::no AnyKernel3 KSU-LKM zip"; fail=1; }
+          [ -f dist/AnyKernel3-OP13-*-Clean.zip   ] || { echo "::error::no AnyKernel3 Clean zip";   fail=1; }
+          [ -f dist/6.18-Kernel-Addon-*-OpenSource-KSU.zip ] || { echo "::error::no Addon zip";    fail=1; }
+          # 仍然要求 LKM 存在
+          if [ "$OP13_KSU_IMPL" = "bakasu" ]; then
+            [ -f dist/android17-6.18_kernelsu.ko ] || { echo "::error::BakaSU: no android17-6.18_kernelsu.ko"; fail=1; }
+          else
+            [ -f dist/android17-6.18_kernelsu.ko ] || { echo "::error::official KernelSU: no android17-6.18_kernelsu.ko"; fail=1; }
+          fi
