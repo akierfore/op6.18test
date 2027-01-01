@@ -50,6 +50,32 @@ for c in $GKI_MODS; do args="$args -m $c"; done
 NF_SW="IP_NF_TARGET_TTL IP6_NF_TARGET_HL NETFILTER_XT_MATCH_ADDRTYPE IP6_NF_NAT IP6_NF_TARGET_MASQUERADE IP_SET IP_SET_HASH_IP IP_SET_HASH_NET IP_SET_HASH_IPPORT IP_SET_HASH_NETPORT IP_SET_LIST_SET NETFILTER_XT_SET"
 OP13_BUILTIN_CMDLINE="console=ttynull stack_depot_disable=on cgroup_disable=pressure kasan.stacktrace=off kvm-arm.mode=protected bootconfig op13_modload_tolerate=1 driver_async_probe=synaptics_tcm_spi,synaptics_tcm_hbp oplus_bsp_synaptics_tcm2.async_probe=1 msm_drm.k618_bl_level=1433 printk.devkmsg=ratelimit loglevel=3 log_buf_len=16M sysctl.kernel.panic_on_oops=0 panic=5 android_arch_task_struct_size=1024 sched_proxy_exec=0 sysctl.kernel.sched_schedstats=0 erofs.reserved_pages=64 restrict_cma_redirect=false sysctl.kernel.sched_util_clamp_min_rt_default=0 fw_devlink=on thp_anon=16K:always sysctl.vm.watermark_scale_factor=50 sysctl.vm.vfs_cache_pressure=60 sysctl.vm.dirty_ratio=20 sysctl.vm.dirty_background_ratio=5 sysctl.vm.dirty_expire_centisecs=1500 sysctl.vm.dirty_writeback_centisecs=500 sysctl.vm.compaction_proactiveness=0 sysctl.net.ipv4.tcp_slow_start_after_idle=0 sysctl.net.ipv4.tcp_fastopen=3 sysctl.net.ipv4.tcp_notsent_lowat=131072"
 
+KSU_IMPL=${OP13_KSU_IMPL:-official}
+if [ "$KSU_IMPL" = "bakasu" ]; then
+	# BakaSU LKM：CONFIG_KSU=m，tracepoint hook 是 m 模式唯一支持的钩子。
+	# BakaSU 的 Kconfig 里 KSU_MANUAL_HOOK 写了 `depends on KSU != m`，
+	# 所以 m 模式下必须禁用 KSU_MANUAL_HOOK，只能启用 KSU_TRACEPOINT_HOOK。
+	KSU_SW="-e CONFIG_KSU=m -e CONFIG_KSU_TRACEPOINT_HOOK=y -d CONFIG_KSU_MANUAL_HOOK"
+
+	# 自定义版本标识：复用工作流的 version_tag，默认 cctv18。
+	# KSU_FULL_NAME_FORMAT 是 BakaSU 的 Kconfig 字符串选项，控制管理器“版本”页显示，
+	# 不影响驱动版本码或 UAPI。占位符：
+	#   %TAG_NAME%    = 最近 tag 名
+	#   %COMMIT_SHA%  = Git HEAD 短 SHA
+	#   %REPO_NAME%   = 项目名
+	#   %BRANCH_NAME% = 当前分支名
+	#   %KSU_VERSION% = KSU 版本码
+	# 默认格式 "%TAG_NAME%-%COMMIT_SHA%"，这里追加 @<version_tag>。
+	KSU_VERSION_TAG=${OP13_KSU_VERSION_TAG:-cctv18}
+	KSU_SW="$KSU_SW --set-str CONFIG_KSU_FULL_NAME_FORMAT %TAG_NAME%-%COMMIT_SHA%@${KSU_VERSION_TAG}"
+
+	# 可选：如果不需要 BakaSU 的多管理器检测，显式关闭（Kconfig 默认 y）
+	# KSU_SW="$KSU_SW -d CONFIG_KSU_MULTI_MANAGER_SUPPORT"
+else
+	# 官方 KernelSU：独立 LKM 构建（scripts/build_ksu_lkm.sh），不在这里配置 KSU
+	KSU_SW=""
+fi
+
 $C/scripts/config --file "$O/.config" $args -d STATIC_USERMODEHELPER \
 	-e DEBUG_INFO_BTF -e MODULE_ALLOW_BTF_MISMATCH -e MEMCG_V1 \
 	-e RUST -e GENDWARFKSYMS -e ANDROID_BINDER_IPC -e ANDROID_BINDERFS -d ANDROID_BINDER_IPC_RUST \
@@ -76,6 +102,7 @@ $C/scripts/config --file "$O/.config" $args -d STATIC_USERMODEHELPER \
 	-d KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
 	-e BBG \
 	$(printf -- '-e %s ' $NF_SW) \
+	$KSU_SW \
 	-e CMDLINE_EXTEND --set-str CMDLINE "$OP13_BUILTIN_CMDLINE" \
 	--set-str LOCALVERSION "$KNAME" -d LOCALVERSION_AUTO
 # The performance tuning's configuration (perf/gki.conf, OP13_PERF=1, the default): module BTF off
@@ -97,6 +124,16 @@ CHECK="MEMCG_V1 RUST ASHMEM ANDROID_BINDER_IPC ANDROID_BINDERFS GENDWARFKSYMS DE
 for c in $CHECK; do
 	grep -q "^CONFIG_$c=y" "$O/.config" || { echo "config_gki: CONFIG_$c did not take"; exit 1; }
 done
+# BakaSU 模式：确认 CONFIG_KSU=m 和 tracepoint hook 生效，且 manual hook 被禁用
+if [ "$KSU_IMPL" = "bakasu" ]; then
+	grep -q '^CONFIG_KSU=m$' "$O/.config" \
+		|| { echo "config_gki: BakaSU: CONFIG_KSU=m did not take: $(grep -E '^(# )?CONFIG_KSU[= ]' "$O/.config" || echo "not in .config")"; exit 1; }
+	grep -q '^CONFIG_KSU_TRACEPOINT_HOOK=y$' "$O/.config" \
+		|| { echo "config_gki: BakaSU: CONFIG_KSU_TRACEPOINT_HOOK=y did not take"; exit 1; }
+	grep -q '^# CONFIG_KSU_MANUAL_HOOK is not set$' "$O/.config" \
+		|| { echo "config_gki: BakaSU: CONFIG_KSU_MANUAL_HOOK still on (m 模式禁止)"; exit 1; }
+	echo "config_gki: BakaSU LKM ok (CONFIG_KSU=m, tracepoint hook, name format: $(grep '^CONFIG_KSU_FULL_NAME_FORMAT=' "$O/.config" || echo default))"
+fi
 if [ "$PERF" = 1 ]; then
 	# every switch that did not take, then stop (skip ZRAM_* when MEMCOMP disables ZRAM)
 	bad=$(grep -vE '^[[:space:]]*(#|$)' "$ROOT/perf/gki.conf" | while read -r op name val; do

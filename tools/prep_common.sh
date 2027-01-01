@@ -19,6 +19,91 @@ echo "logger: $([ "$LOGGER" = 1 ] && echo "built in (OP13_LOGGER=1)" || echo "of
 PERF=${OP13_PERF:-1}
 echo "performance tuning: $([ "$PERF" = 1 ] && echo "on (OP13_PERF=1)" || echo "off")"
 
+# The rest of Linux 6.18.71: Google's branch stopped part-way through merging it (scripts/fetch.sh).
+# stable/6.18.71.patch has the remaining 133 commits from 3bfc1393c8c3 to v6.18.71.
+if ! grep -qx 'SUBLEVEL = 71' "$C/Makefile"; then
+	git -C "$C" apply --whitespace=nowarn "$ROOT/stable/6.18.71.patch" || { echo "stable/6.18.71.patch does not apply"; exit 1; }
+	grep -qx 'SUBLEVEL = 71' "$C/Makefile" || { echo "stable/6.18.71.patch: the kernel is not 6.18.71"; exit 1; }
+	echo "the rest of Linux 6.18.71 applied"
+fi
+
+# 6.18.71 bootconfig (805a036204b2) rejects any non-NUL data after an embedded '\0'.
+# OnePlus 13 ABL appends dynamic androidboot.* parameters at runtime leaving NUL + trailing bytes,
+# causing the kernel to drop the entire bootconfig and reboot at the first screen.
+# Keep upstream's check intact, and sanitize ABL's NUL padding cleanly inside xbc_init().
+BC=$C/lib/bootconfig.c
+if ! grep -q 'op13: abl bootconfig NUL handling' "$BC"; then
+	python3 -I - "$BC" <<'PYBC'
+import sys
+p = sys.argv[1]
+t = open(p, encoding="utf-8").read()
+old = "\tmemcpy(xbc_data, data, size);\n\txbc_data[size] = '\\0';\n\txbc_data_size = size + 1;\n"
+assert t.count(old) == 1, "bootconfig.c: xbc_init anchor not found"
+add = r'''
+	/*
+	 * op13: abl bootconfig NUL handling (tools/prep_common.sh):
+	 * Preserve ABL-appended printable key=value entries separated by NULs
+	 * by normalizing embedded NULs to '\n'; otherwise zero-fill trailing
+	 * junk after the first NUL while keeping xbc_data_size = size + 1.
+	 */
+	{
+		char *nul = memchr(xbc_data, '\0', size);
+
+		if (nul) {
+			size_t first_nul = nul - xbc_data;
+			size_t last_non_nul = 0;
+			bool has_after = false;
+			bool valid_ascii = true;
+			bool has_eq = false;
+			size_t i;
+
+			for (i = first_nul + 1; i < size; i++) {
+				unsigned char c = (unsigned char)xbc_data[i];
+
+				if (c == '\0')
+					continue;
+				has_after = true;
+				last_non_nul = i;
+				if (c == '=')
+					has_eq = true;
+				if (c != '\n' && c != '\r' && c != '\t' &&
+				    (c < 0x20 || c > 0x7e))
+					valid_ascii = false;
+			}
+			if (has_after) {
+				if (valid_ascii && has_eq) {
+					size_t fixed = 0;
+
+					for (i = first_nul; i < last_non_nul; i++) {
+						if (xbc_data[i] == '\0') {
+							xbc_data[i] = '\n';
+							fixed++;
+						}
+					}
+#ifdef __KERNEL__
+					pr_warn_once("bootconfig: normalized %zu embedded NUL(s) from offset %zu to newline (ABL)\n",
+						     fixed, first_nul);
+#else
+					(void)fixed;
+#endif
+				} else {
+					memset(xbc_data + first_nul, '\0',
+					       size - first_nul);
+#ifdef __KERNEL__
+					pr_warn_once("bootconfig: cleared %zu trailing byte(s) after NUL at offset %zu (ABL)\n",
+						     size - first_nul, first_nul);
+#endif
+				}
+			}
+		}
+	}
+'''
+open(p, "w", encoding="utf-8").write(t.replace(old, old + add, 1))
+PYBC
+	grep -q 'op13: abl bootconfig NUL handling' "$BC" || { echo "bootconfig ABL NUL fix: edit failed"; exit 1; }
+	echo "bootconfig: ABL NUL padding handling added"
+fi
+
 # display driver needs the DP/HDCP/HDMI helpers and the bridge connector built in
 KG=$C/init/Kconfig.gki
 if ! grep -q 'select DRM_DISPLAY_HELPER' $KG; then
@@ -42,6 +127,15 @@ if ! grep -q 'op13: bits past reg' $NV; then
 	perl -0pi -e 's/(\t\t\tif \(info\.bit_offset >= BITS_PER_BYTE \* info\.bytes \|\|\n)\t\t\t    info\.nbits < 1 \|\|\n\t\t\t    info\.bit_offset \+ info\.nbits > BITS_PER_BYTE \* info\.bytes\) \{\n/\t\t\t\/* op13: bits past reg widen the cell, as on 6.6 *\/\n$1\t\t\t    info.nbits < 1) {\n/' $NV
 	grep -q 'op13: bits past reg' $NV || { echo "nvmem cell bits: edit failed"; exit 1; }
 	echo "nvmem: a cell's bits may run past its reg"
+fi
+
+# 6.18.71 refuses an nvmem access past the provider's size. Qualcomm's SDAM driver (qcom-spmi-sdam)
+# gives none, so every access to the PMICs' memory failed with -ERANGE; it checks the range itself.
+# Without a size the check is left to the provider, as before 6.18.71 (walunt236/op13_kernel_6.18 7e243e5).
+if ! grep -q 'op13: no size' $NV; then
+	perl -0pi -e 's/\tif \(offset > nvmem->size \|\| bytes > nvmem->size - offset\)\n/\t\/* op13: no size, no check: the provider makes its own *\/\n\tif (nvmem->size && (offset > nvmem->size || bytes > nvmem->size - offset))\n/g' $NV
+	[ "$(grep -c 'op13: no size' $NV)" = 2 ] || { echo "nvmem size check: edit failed"; exit 1; }
+	echo "nvmem: a provider without a size makes its own range check"
 fi
 
 # Oryon Rust codegen alignment + -Copt-level=3 on rust_binder & core rust crates (from walunt236 b72bd98)
@@ -1124,8 +1218,29 @@ if ! grep -q 'COMMAND_LINE_SIZE	4096' $CL; then
 fi
 
 # KernelSU is not built in: the official one is a loadable module (scripts/build_ksu_lkm.sh)
-rm -f "$C/drivers/kernelsu"
-sed -i '/kernelsu\//d' "$C/drivers/Makefile" "$C/drivers/Kconfig"
+# KernelSU / BakaSU 挂载
+# official：官方 KernelSU 是独立 LKM 模块（scripts/build_ksu_lkm.sh），不挂进内核树
+# bakasu：BakaSU 随 GKI 内建构建（CONFIG_KSU=m），把 kernel/ 链接到 drivers/kernelsu
+KSU_IMPL=${OP13_KSU_IMPL:-official}
+if [ "$KSU_IMPL" = "bakasu" ]; then
+	# 用 symlink 而不是拷贝：BakaSU 的 Kbuild 需要访问 ../.git 来计算
+	# KSU_LOCAL_VERSION（git rev-list --count HEAD）和 KSU_VERSION_TAG（git describe --tags），
+	# symlink 保留了对 src/BakaSU-LKM/ 完整 git 仓库的引用。
+	ln -sfn "$ROOT/src/BakaSU-LKM/kernel" "$C/drivers/kernelsu"
+
+	# 恢复 drivers/Kconfig 和 drivers/Makefile 的引用（BakaSU setup.sh 的挂载方式）
+	if ! grep -q 'kernelsu/Kconfig' "$C/drivers/Kconfig"; then
+		printf '\nsource "drivers/kernelsu/Kconfig"\n' >> "$C/drivers/Kconfig"
+	fi
+	if ! grep -q 'kernelsu/' "$C/drivers/Makefile"; then
+		printf 'obj-$(CONFIG_KSU) += kernelsu/\n' >> "$C/drivers/Makefile"
+	fi
+	echo "prep_common: BakaSU kernel linked into drivers/kernelsu (CONFIG_KSU=m)"
+else
+	# 官方 KernelSU：保持原有 LKM 独立构建路径，不挂载到内核树
+	rm -f "$C/drivers/kernelsu"
+	sed -i '/kernelsu\//d' "$C/drivers/Makefile" "$C/drivers/Kconfig"
+fi
 
 # f2fs: the tracepoints the OnePlus 13's io_metrics (oplus_bsp_storage_io_metrics) probes, exported --
 # ACK 6.18 exports none, its build failed at modpost and the OnePlus 15's copy, without the f2fs

@@ -6,8 +6,8 @@ cd "$ROOT"
 
 # path | url | revision [| mirror: the same commit elsewhere, tried when url does not answer]
 INPUTS=(
-	# ACK android17-6.18-lts (6.18.70; before: 6.18.68, 32ad3c73f569; 6.18.67; 6.18.65, c22205f6c5bc)
-	"src/common|https://android.googlesource.com/kernel/common|8591b9b10dc02509971fa67932853ada7342e29a"
+	# ACK android17-6.18-lts (6.18.71 partial + stable/6.18.71.patch; before: 6.18.70, 8591b9b10dc0; 6.18.68, 32ad3c73f569)
+	"src/common|https://android.googlesource.com/kernel/common|9a2b741e393318774a1b39b2dbc293e0415e9219"
 	"ref_8550|https://github.com/JiaqiLi404/android_kernel_618_for_sm8550.git|c3956156ce7c4193c451dfda531fad72d35bfebb"
 	"src/soc|https://github.com/OnePlusOSS/android_kernel_oneplus_sm8850.git|fc30e54174d254ff7f33622a9278e4435f6718d2"
 	"src/mods8850|https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8850.git|5ab2a689ff87d7d28c511f1762cf41c1b90d965a"
@@ -70,10 +70,27 @@ msm_pid=$!
 # when pinned (v3.3.1 and 82 commits, 2026-12-09), past v3.3.1 for 6.18's VFS namespace import
 # (6e2a78db). Its whole history and tags (blobless): its Kbuild makes the version code the
 # manager checks from `git rev-list --count HEAD`, the name from `git describe --tags`.
-KSU_URL=https://github.com/tiann/KernelSU.git
-KSU_REV=747fc27a73651f152578496f953ee0efb6787919
+# KernelSU / BakaSU：可切换实现
+# OP13_KSU_IMPL=official（默认）：tiann/KernelSU，独立 LKM 构建（scripts/build_ksu_lkm.sh）
+# OP13_KSU_IMPL=bakasu：Baka-SU/BakaSU，随 GKI 内建构建（CONFIG_KSU=m）
+KSU_IMPL=${OP13_KSU_IMPL:-official}
+if [ "$KSU_IMPL" = "bakasu" ]; then
+	KSU_URL=https://github.com/Baka-SU/BakaSU.git
+	KSU_PATH=src/BakaSU-LKM
+	# BakaSU 只有 main 分支，没有 dev；KSU_REV 留空时默认 main
+	KSU_REV=${KSU_REV:-main}
+else
+	KSU_URL=https://github.com/tiann/KernelSU.git
+	KSU_PATH=src/KernelSU-LKM
+	# 官方 KernelSU 固定 commit（保持现有 pin 不变）
+	KSU_REV=${KSU_REV:-0225fe2780312e9a8187eb289356c78da5551d86}
+fi
+
+# BakaSU 的版本号来自 `git rev-list --count HEAD`，官方 KernelSU 的 LKM Kbuild 同样依赖
+# `git rev-list --count HEAD` 和 `git describe --tags`：两者都必须保留完整历史（blobless
+# clone），不能 --depth 1，否则版本号严重偏小，管理器无法正确识别驱动版本。
 fetch_ksu() {
-	local path=src/KernelSU-LKM
+	local path=$KSU_PATH
 	if [ "$(git -C "$path" rev-parse -q --verify HEAD 2> /dev/null)" = "$KSU_REV" ]; then
 		echo "$path: present ($(git -C "$path" rev-parse --short HEAD))"
 		return
@@ -84,7 +101,7 @@ fetch_ksu() {
 		git -C "$path" fetch -q --tags --filter=blob:none origin
 	fi
 	git -C "$path" -c advice.detachedHead=false checkout -q "$KSU_REV"
-	echo "$path: $(git -C "$path" rev-parse --short HEAD) ($(git -C "$path" describe --tags))"
+	echo "$path: $(git -C "$path" rev-parse --short HEAD) ($(git -C "$path" describe --tags 2>/dev/null || echo no-tag))"
 }
 fetch_ksu &
 ksu_pid=$!
