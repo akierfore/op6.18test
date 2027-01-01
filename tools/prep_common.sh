@@ -1341,26 +1341,6 @@ if ! patch -p1 -d "$C" < "$SUSFS_PATCH"; then
         < <(find "$C" -name '*.rej' | sort)
 fi
 
-# --- AUDITSYSCALL 可选化 ---
-if ! grep -q 'bool "Enable system-call auditing support"' "$C/init/Kconfig"; then
-    python3 -I - "$C/init/Kconfig" <<'PY'
-import sys
-p = sys.argv[1]; t = open(p).read()
-old = '''config AUDITSYSCALL
-	def_bool y
-	depends on AUDIT && HAVE_ARCH_AUDITSYSCALL
-	select FSNOTIFY'''
-new = '''config AUDITSYSCALL
-	bool "Enable system-call auditing support"
-	depends on AUDIT && HAVE_ARCH_AUDITSYSCALL
-	default y
-	select FSNOTIFY'''
-assert t.count(old) == 1, "AUDITSYSCALL anchor not found"
-open(p, "w").write(t.replace(old, new, 1))
-PY
-    echo "AUDITSYSCALL: made optional (default y)"
-fi
-
 # --- 修复 SUSFS mm/memory.c 的 susfs_def.h include reject ---
 # 6.18.70 + memcomp 在 #include <linux/sched/sysctl.h> 之后多了 #include <linux/memcomp.h>，
 # 补丁期望的紧邻空行上下文失配。在 memcomp.h 之后插入 SUSFS include 块即可。
