@@ -55,8 +55,6 @@ jobs:
       OP13_MEMCOMP: '1'
       OP13_KSU_IMPL: ${{ inputs.ksu_type || 'official' }}
       OP13_KSU_VERSION_TAG: ${{ inputs.version_tag || 'Miyako' }}
-      OP13_KSU_IMPL: ${{ inputs.ksu_type || 'official' }}
-      OP13_KSU_VERSION_TAG: ${{ inputs.version_tag || 'cctv18' }}
       ADDON_VERSION: ${{ inputs.addon_version || 'v4.1' }}
       REVISION_TAG: ${{ inputs.revision_tag || 'r11' }}
     steps:
